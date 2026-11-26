@@ -1,0 +1,24 @@
+{
+  "name": "@cleq/node",
+  "version": "0.1.0",
+  "description": "Node client for the CLEQ ingest gateway",
+  "license": "SEE LICENSE IN LICENSE",
+  "engines": { "node": ">=20" },
+  "main": "./build/cjs/index.js",
+  "types": "./build/esm/index.d.ts",
+  "exports": {
+    ".": {
+      "import": { "types": "./build/esm/index.d.ts", "default": "./build/esm/index.js" },
+      "require": { "types": "./build/cjs/index.d.ts", "default": "./build/cjs/index.js" }
+    }
+  },
+  "files": ["build/esm", "build/cjs", "README.md", "LICENSE"],
+  "scripts": {
+    "build": "rm -rf build && tsc -p tsconfig.json && tsc -p tsconfig.cjs.json && echo '{\"type\":\"module\"}' > build/esm/package.json && echo '{\"type\":\"commonjs\"}' > build/cjs/package.json",
+    "test": "npm run build && tsc -p tsconfig.test.json && node --test build/test/test/client.test.js"
+  },
+  "devDependencies": {
+    "@types/node": "^20.14.0",
+    "typescript": "^5.6.0"
+  }
+}

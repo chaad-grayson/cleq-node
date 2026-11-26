@@ -3,22 +3,74 @@
   "version": "0.1.0",
   "description": "Node client for the CLEQ ingest gateway",
   "license": "SEE LICENSE IN LICENSE",
-  "engines": { "node": ">=20" },
+  "engines": {
+    "node": ">=20"
+  },
   "main": "./build/cjs/index.js",
   "types": "./build/esm/index.d.ts",
   "exports": {
     ".": {
-      "import": { "types": "./build/esm/index.d.ts", "default": "./build/esm/index.js" },
-      "require": { "types": "./build/cjs/index.d.ts", "default": "./build/cjs/index.js" }
+      "import": {
+        "types": "./build/esm/index.d.ts",
+        "default": "./build/esm/index.js"
+      },
+      "require": {
+        "types": "./build/cjs/index.d.ts",
+        "default": "./build/cjs/index.js"
+      }
+    },
+    "./pino": {
+      "import": {
+        "types": "./build/esm/pino.d.ts",
+        "default": "./build/esm/pino.js"
+      },
+      "require": {
+        "types": "./build/cjs/pino.d.ts",
+        "default": "./build/cjs/pino.js"
+      }
+    },
+    "./winston": {
+      "import": {
+        "types": "./build/esm/winston.d.ts",
+        "default": "./build/esm/winston.js"
+      },
+      "require": {
+        "types": "./build/cjs/winston.d.ts",
+        "default": "./build/cjs/winston.js"
+      }
     }
   },
-  "files": ["build/esm", "build/cjs", "README.md", "LICENSE"],
+  "files": [
+    "build/esm",
+    "build/cjs",
+    "README.md",
+    "LICENSE"
+  ],
   "scripts": {
     "build": "rm -rf build && tsc -p tsconfig.json && tsc -p tsconfig.cjs.json && echo '{\"type\":\"module\"}' > build/esm/package.json && echo '{\"type\":\"commonjs\"}' > build/cjs/package.json",
     "test": "npm run build && tsc -p tsconfig.test.json && node --test --test-timeout=20000 build/test/test/*.test.js"
   },
   "devDependencies": {
     "@types/node": "^20.14.0",
-    "typescript": "^5.6.0"
+    "pino": "^9.14.0",
+    "typescript": "^5.6.0",
+    "winston": "^3.19.0",
+    "winston-transport": "^4.9.0"
+  },
+  "peerDependencies": {
+    "pino": ">=9",
+    "winston": ">=3",
+    "winston-transport": ">=4"
+  },
+  "peerDependenciesMeta": {
+    "pino": {
+      "optional": true
+    },
+    "winston": {
+      "optional": true
+    },
+    "winston-transport": {
+      "optional": true
+    }
   }
 }

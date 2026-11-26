@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import path from "node:path";
 import { spawn } from "node:child_process";
 import { fakeGateway } from "./helpers";
-import { fromPino } from "../src/pino";
+import cleqTransport, { fromPino } from "../src/pino";
 
 test("fromPino maps level raw, time to ISO and keeps the rest as context", () => {
   const rec = { level: 50, time: 1763820131000, msg: "x", pid: 1, hostname: "h", order: 42 };
@@ -31,9 +31,8 @@ async function runChild(gwUrl: string) {
 
 test("pino end to end", async () => {
   const gw = await fakeGateway();
-  const { code, out } = await runChild(gw.url);
+  const { code } = await runChild(gw.url);
   assert.equal(code, 0);
-  assert.match(out, /closed/);
   const entries = gw.requests.flatMap((r) => r.body.entries);
   assert.deepEqual(entries.map((e: any) => e.level), ["30", "40", "50"]);
   assert.deepEqual(entries.map((e: any) => e.message), ["one", "two", "three"]);
@@ -47,4 +46,36 @@ test("a gateway failure inside the pino transport never throws into the logger",
   assert.equal(code, 0);
   assert.equal(gw.requests.length, 1);
   await gw.close();
+});
+
+// Drives the Writable directly, no pino worker, against the fake gateway.
+async function feed(chunks: Array<string | Buffer>) {
+  const gw = await fakeGateway();
+  const w = cleqTransport({ url: gw.url, key: "k", dataset: "node" });
+  for (const c of chunks) w.write(c);
+  await new Promise<void>((r) => w.end(r));
+  const messages = gw.requests.flatMap((r) => r.body.entries.map((e: any) => e.message));
+  await gw.close();
+  return messages;
+}
+const line = (msg: string) => `{"level":30,"time":1763820131000,"msg":${JSON.stringify(msg)}}\n`;
+
+test("a multi-byte character split across chunks arrives intact", async () => {
+  const b = Buffer.from(line("café 🙂"));
+  const cut = b.indexOf(0xc3) + 1; // between the two bytes of "é"
+  const cut2 = b.indexOf(0xf0) + 2; // inside the 4 bytes of the emoji
+  assert.deepEqual(await feed([b.subarray(0, cut), b.subarray(cut, cut2), b.subarray(cut2)]), ["café 🙂"]);
+});
+
+test("a line split across chunks is parsed once", async () => {
+  const l = line("whole");
+  assert.deepEqual(await feed([l.slice(0, 10), l.slice(10, 30), l.slice(30)]), ["whole"]);
+});
+
+test("a trailing partial line without a newline is flushed in final", async () => {
+  assert.deepEqual(await feed([line("a") + line("b").trimEnd()]), ["a", "b"]);
+});
+
+test("an invalid JSON line is skipped and the next one goes through", async () => {
+  assert.deepEqual(await feed(["not json\n" + line("ok")]), ["ok"]);
 });

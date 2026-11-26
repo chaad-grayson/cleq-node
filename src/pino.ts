@@ -1,3 +1,4 @@
+import { StringDecoder } from "node:string_decoder";
 import { Writable } from "node:stream";
 import { CleqClient } from "./client.js";
 import type { CleqOptions, LogEntry } from "./client.js";
@@ -20,6 +21,8 @@ export function fromPino(record: Record<string, unknown>): LogEntry | null {
 export default function cleqTransport(opts: CleqOptions = {}): Writable {
   // Signals are not delivered in worker threads; the flush happens in `final`.
   const client = new CleqClient({ ...opts, handleExit: false });
+  const dec = new StringDecoder("utf8"); // a multi-byte character can be split across chunks
+  // shortcut: `rest` is uncapped, so a sender that never writes "\n" grows it without bound; add a size cap if that is ever seen.
   let rest = "";
   const handle = (line: string) => {
     if (!line.trim()) return;
@@ -30,13 +33,13 @@ export default function cleqTransport(opts: CleqOptions = {}): Writable {
   };
   return new Writable({
     write(chunk, _enc, cb) {
-      const lines = (rest + chunk.toString()).split("\n");
+      const lines = (rest + dec.write(chunk)).split("\n");
       rest = lines.pop() ?? "";
       lines.forEach(handle);
       cb();
     },
     final(cb) {
-      handle(rest);
+      handle(rest + dec.end());
       rest = "";
       client.close().then(() => cb(), () => cb());
     },

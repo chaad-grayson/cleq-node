@@ -35,3 +35,18 @@ test("a gateway failure inside the winston transport never throws into the logge
   await waitFor(() => errors.length === 1);
   await gw.close();
 });
+
+test("fromWinston skips a record without a message string", () => {
+  assert.equal(fromWinston({ level: "info" }), null);
+});
+
+test("close() flushes buffered entries", async () => {
+  const gw = await fakeGateway();
+  const t = new CleqTransport({ url: gw.url, key: "k", dataset: "node", handleExit: false, flushIntervalMs: 60000 });
+  t.log({ level: "info", message: "m" }, () => {});
+  assert.equal(gw.requests.length, 0);
+  t.close();
+  await waitFor(() => gw.requests.length === 1);
+  assert.equal(gw.requests[0].body.entries[0].message, "m");
+  await gw.close();
+});

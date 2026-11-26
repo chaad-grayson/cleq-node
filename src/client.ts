@@ -46,6 +46,7 @@ interface Pending {
   bytes: number;
 }
 
+const RFC3339 = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?(Z|[+-]\d\d:\d\d)$/;
 const ENVELOPE_SLACK = 1024; // room for project/dataset and the array brackets
 
 /** Buffers log entries and posts them in batches to the CLEQ ingest gateway. Never throws. */
@@ -145,6 +146,10 @@ export class CleqClient {
     let time: string;
     try {
       time = e.time instanceof Date ? e.time.toISOString() : (e.time ?? new Date().toISOString());
+      // The gateway answers 400 for the whole batch on a bad time: keep the line, use now.
+      if (!/^\d+$/.test(time) && !(RFC3339.test(time) && !Number.isNaN(Date.parse(time)))) {
+        time = new Date().toISOString();
+      }
     } catch {
       time = new Date().toISOString(); // invalid Date
     }

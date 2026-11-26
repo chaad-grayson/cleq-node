@@ -175,3 +175,25 @@ test("failed batch goes to onError with status and never contains the key", asyn
   assert.ok(!errs[0].message.includes("cleq_ingest_TEST"));
   await gw.close();
 });
+
+test("invalid time string falls back to now and does not poison the batch", async () => {
+  const gw = await fakeGateway();
+  const c = new CleqClient(opts(gw.url));
+  const before = Date.now();
+  c.log({ level: "info", message: "bad", time: "yesterday" });
+  c.log({ level: "info", message: "badmonth", time: "2026-13-45T00:00:00Z" });
+  c.log({ level: "info", message: "ok", time: "2026-01-02T03:04:05Z" });
+  c.log({ level: "info", message: "nanos", time: "2026-01-02T03:04:05.123456789+02:00" });
+  c.log({ level: "info", message: "digits", time: "1767323045123456789" });
+  await c.flush();
+  assert.equal(gw.requests.length, 1);
+  const [bad, badMonth, ok, nanos, digits] = gw.requests[0].body.entries;
+  for (const e of [bad, badMonth]) {
+    assert.match(e.time, RFC3339);
+    assert.ok(Date.parse(e.time) >= before);
+  }
+  assert.equal(ok.time, "2026-01-02T03:04:05Z");
+  assert.equal(nanos.time, "2026-01-02T03:04:05.123456789+02:00");
+  assert.equal(digits.time, "1767323045123456789");
+  await gw.close();
+});

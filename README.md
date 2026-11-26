@@ -1,6 +1,6 @@
 # @cleq/node
 
-Node client for the CLEQ ingest gateway (`clm-ingest`). It buffers log entries, sends them in batches, and never throws into your app. Ships a pino transport and a winston transport. Node 20 or newer; ESM and CommonJS.
+Node client for the CLEQ ingest gateway (`cleq-ingest`). It buffers log entries, sends them in batches, and never throws into your app. Ships a pino transport and a winston transport. Node 20 or newer; ESM and CommonJS.
 
 ## Install
 

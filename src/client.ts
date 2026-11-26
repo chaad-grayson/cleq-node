@@ -46,7 +46,19 @@ interface Pending {
   bytes: number;
 }
 
-const RFC3339 = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?(Z|[+-]\d\d:\d\d)$/;
+const RFC3339 = /^(\d{4})-(\d\d)-(\d\d)T(\d\d):(\d\d):(\d\d)(?:\.\d+)?(?:Z|[+-](\d\d):(\d\d))$/;
+const INT64_MAX = 9223372036854775807n;
+
+/** True when the gateway accepts `t`: Unix nanoseconds within int64, or RFC 3339 with in-range fields (as Go's time.Parse). */
+function validTime(t: unknown): boolean {
+  if (typeof t !== "string") return false;
+  if (/^\d+$/.test(t)) return BigInt(t) <= INT64_MAX;
+  const m = RFC3339.exec(t);
+  if (!m) return false;
+  const [y, mo, d, h, mi, sec, oh, om] = m.slice(1).map((v) => (v === undefined ? 0 : Number(v)));
+  const days = new Date(Date.UTC(2000 + (y % 400), mo, 0)).getUTCDate(); // y % 400 keeps the leap rule
+  return mo >= 1 && mo <= 12 && d >= 1 && d <= days && h < 24 && mi < 60 && sec < 60 && oh < 24 && om < 60;
+}
 const ENVELOPE_SLACK = 1024; // room for project/dataset and the array brackets
 
 /** Buffers log entries and posts them in batches to the CLEQ ingest gateway. Never throws. */
@@ -145,14 +157,12 @@ export class CleqClient {
   private serialize(e: LogEntry): string {
     let time: string;
     try {
-      time = e.time instanceof Date ? e.time.toISOString() : (e.time ?? new Date().toISOString());
-      // The gateway answers 400 for the whole batch on a bad time: keep the line, use now.
-      if (!/^\d+$/.test(time) && !(RFC3339.test(time) && !Number.isNaN(Date.parse(time)))) {
-        time = new Date().toISOString();
-      }
+      time = e.time instanceof Date ? e.time.toISOString() : (e.time as unknown as string);
     } catch {
-      time = new Date().toISOString(); // invalid Date
+      time = ""; // invalid Date
     }
+    // The gateway answers 400 for the whole batch on a bad time: keep the line, use now.
+    if (!validTime(time)) time = new Date().toISOString();
     const out: Record<string, unknown> = { time, level: String(e.level), message: String(e.message) };
     if (e.context && Object.keys(e.context).length > 0) out.context = e.context;
     try {

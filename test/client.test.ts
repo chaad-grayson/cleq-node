@@ -182,13 +182,21 @@ test("invalid time string falls back to now and does not poison the batch", asyn
   const before = Date.now();
   c.log({ level: "info", message: "bad", time: "yesterday" });
   c.log({ level: "info", message: "badmonth", time: "2026-13-45T00:00:00Z" });
+  const invalid = ["2026-02-30T00:00:00Z", "2027-02-29T00:00:00Z", "2026-01-01T24:00:00Z", "2026-01-01T00:00:60Z", "99999999999999999999"];
+  for (const time of invalid) c.log({ level: "info", message: "inv", time });
+  c.log({ level: "info", message: "num", time: 1767323045123 as any });
+  c.log({ level: "info", message: "leap", time: "2028-02-29T00:00:00Z" });
   c.log({ level: "info", message: "ok", time: "2026-01-02T03:04:05Z" });
   c.log({ level: "info", message: "nanos", time: "2026-01-02T03:04:05.123456789+02:00" });
   c.log({ level: "info", message: "digits", time: "1767323045123456789" });
   await c.flush();
   assert.equal(gw.requests.length, 1);
-  const [bad, badMonth, ok, nanos, digits] = gw.requests[0].body.entries;
-  for (const e of [bad, badMonth]) {
+  const all = gw.requests[0].body.entries;
+  const by = (m: string) => all.filter((e: any) => e.message === m);
+  const [bad, badMonth, ok, nanos, digits] = ["bad", "badmonth", "ok", "nanos", "digits"].map((m) => by(m)[0]);
+  assert.equal(by("leap")[0].time, "2028-02-29T00:00:00Z");
+  assert.equal(all.length, 5 + invalid.length + 2);
+  for (const e of [bad, badMonth, ...by("inv"), ...by("num")]) {
     assert.match(e.time, RFC3339);
     assert.ok(Date.parse(e.time) >= before);
   }

@@ -82,6 +82,13 @@ export class CleqClient {
   private sending: Promise<void> | null = null;
   private droppedCount = 0;
   private closed = false;
+  private closing: Promise<void> | null = null;
+  // Exit-triggered flushes (beforeExit, SIGTERM, SIGINT) share one budget; see exitFlush().
+  private exitDeadline: number | null = null;
+  private exitSpent = false;
+  private exitActive = 0;
+  private ctrl = new AbortController(); // aborted when the exit budget runs out
+  private inflight = 0;
   private exitListeners: Array<[string, (...a: any[]) => void]> = [];
 
   /** Reads options (winning over CLEQ_* env vars); a missing url, key or dataset reports once and disables the client. */
@@ -100,7 +107,7 @@ export class CleqClient {
       maxBufferEntries: opts.maxBufferEntries ?? 10000,
       maxBatchBytes: opts.maxBatchBytes ?? 4 * 1024 * 1024,
       timeoutMs: opts.timeoutMs ?? 10000,
-      maxAttempts: opts.maxAttempts ?? 5,
+      maxAttempts: Math.max(1, opts.maxAttempts ?? 5),
       retryBaseMs: opts.retryBaseMs ?? 500,
       retryMaxMs: opts.retryMaxMs ?? 30000,
       handleExit: opts.handleExit ?? true,
@@ -128,16 +135,41 @@ export class CleqClient {
       this.exitListeners.push([ev, fn]);
     };
     add("beforeExit", () => {
-      if (this.buffer.length > 0) void this.flush();
+      if (this.buffer.length > 0 && !this.exitSpent) void this.exitFlush();
     });
     for (const sig of ["SIGTERM", "SIGINT"] as const) {
       const onSignal = async () => {
-        await Promise.race([this.flush(), new Promise((r) => setTimeout(r, 5000).unref())]);
+        await this.exitFlush();
         process.removeListener(sig, onSignal);
         // Re-raise only when the app has no handler of its own, so default exit behavior is kept.
         if (process.listenerCount(sig) === 0) process.kill(process.pid, sig);
       };
       add(sig, onSignal);
+    }
+  }
+
+  /** Flush for process exit: all such flushes share 5 s per client, after which the rest is dropped and reported. */
+  private exitFlush(): Promise<void> {
+    if (this.exitSpent) return Promise.resolve();
+    this.exitDeadline ??= Date.now() + 5000;
+    this.exitActive++;
+    const timer = setTimeout(() => this.expireExit(), Math.max(0, this.exitDeadline - Date.now()));
+    return this.flush().finally(() => {
+      clearTimeout(timer);
+      this.exitActive--;
+    });
+  }
+
+  private expireExit(): void {
+    this.exitSpent = true;
+    const n = this.inflight + this.buffer.length;
+    this.buffer = [];
+    this.inflight = 0;
+    this.ctrl.abort(); // stops the in-flight fetch, its retries and the drain loop
+    this.ctrl = new AbortController(); // later explicit flushes work normally
+    if (n > 0) {
+      this.droppedCount += n;
+      this.report(new CleqError(`shutdown flush timed out, ${n} entries dropped`, undefined, n));
     }
   }
 
@@ -197,12 +229,12 @@ export class CleqClient {
   }
 
   /** Stops the timer and exit listeners and flushes once. Afterwards log() is a no-op; a second close() does nothing. */
-  async close(): Promise<void> {
-    if (this.closed) return;
+  close(): Promise<void> {
+    if (this.closing) return this.closing;
     this.closed = true;
     for (const [ev, fn] of this.exitListeners) process.removeListener(ev, fn);
     this.exitListeners = [];
-    await this.flush();
+    return (this.closing = this.flush());
   }
 
   private serialize(e: LogEntry): string {
@@ -225,7 +257,8 @@ export class CleqClient {
   }
 
   private async drain(): Promise<void> {
-    while (this.buffer.length > 0) {
+    const signal = this.ctrl.signal;
+    while (this.buffer.length > 0 && !signal.aborted) {
       let n = 0;
       let size = ENVELOPE_SLACK;
       while (n < this.buffer.length && n < this.o.maxBatchEntries && size + this.buffer[n].bytes + 1 <= this.o.maxBatchBytes) {
@@ -233,11 +266,13 @@ export class CleqClient {
         n++;
       }
       const batch = this.buffer.splice(0, Math.max(n, 1));
-      await this.send(batch);
+      this.inflight = batch.length;
+      await this.send(batch, signal);
+      this.inflight = 0;
     }
   }
 
-  private async send(batch: Pending[]): Promise<void> {
+  private async send(batch: Pending[], abort: AbortSignal): Promise<void> {
     const body = `${this.head}${batch.map((p) => p.json).join(",")}]}`;
     let last = { message: "", status: undefined as number | undefined };
     for (let attempt = 0; attempt < this.o.maxAttempts; attempt++) {
@@ -247,7 +282,7 @@ export class CleqClient {
           method: "POST",
           headers: { Authorization: `Bearer ${this.key}`, "Content-Type": "application/json" },
           body,
-          signal: AbortSignal.timeout(this.o.timeoutMs),
+          signal: AbortSignal.any([AbortSignal.timeout(this.o.timeoutMs), abort]),
         });
         if (res.ok) {
           // Draining the body must never turn a delivered batch into a failure.
@@ -258,17 +293,28 @@ export class CleqClient {
         }
         let detail = "";
         try {
-          detail = ((await res.json()) as { error?: string }).error ?? "";
+          detail = String(((await res.json()) as { error?: string }).error ?? "").slice(0, 200);
         } catch {}
         last = { message: `gateway answered ${res.status}${detail ? `: ${detail}` : ""}`, status: res.status };
         if (res.status !== 429 && res.status < 500) break; // 400, 401, 403, 413 and other 4xx are final
         retryAfter = res.headers.get("retry-after");
       } catch (e) {
+        if (abort.aborted) return; // exit budget ran out; expireExit already counted and reported
         last = { message: `request failed: ${(e as Error).name === "TimeoutError" ? "timeout" : (e as Error).message}`, status: undefined };
       }
       if (attempt + 1 < this.o.maxAttempts) {
         const wait = backoffMs(attempt, this.o.retryBaseMs, this.o.retryMaxMs, retryAfter, new Date(), Math.random);
-        await new Promise((r) => setTimeout(r, wait));
+        await new Promise<void>((resolve) => {
+          const t = setTimeout(done, wait);
+          if (this.exitActive > 0) t.unref(); // the exit budget timer keeps the loop alive
+          abort.addEventListener("abort", done, { once: true });
+          function done() {
+            clearTimeout(t);
+            abort.removeEventListener("abort", done);
+            resolve();
+          }
+        });
+        if (abort.aborted) return;
       }
     }
     this.fail(batch.length, last.message, last.status);

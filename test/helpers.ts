@@ -24,7 +24,7 @@ export async function fakeGateway(opts: { statuses?: Array<number | [number, Rec
         res.statusCode = status;
         for (const [k, v] of Object.entries(headers)) res.setHeader(k, v);
         res.end(status >= 400 ? JSON.stringify({ error: "gateway says no" }) : undefined);
-      }, opts.delayMs ?? 0);
+      }, opts.delayMs ?? 0).unref(); // a long delay must not outlive the test
     });
   });
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));

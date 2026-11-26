@@ -2,6 +2,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { CleqClient, CleqError } from "../src/index";
 import { backoffMs } from "../src/backoff";
+import http from "node:http";
+import type { AddressInfo } from "node:net";
 import { fakeGateway } from "./helpers";
 
 const KEY = "cleq_ingest_SECRETSECRETSECRETSECRET1";
@@ -20,7 +22,7 @@ test("retries 429, 500, 503 and network errors then succeeds", async () => {
   await gw.close();
 });
 
-test("retries network errors", async () => {
+test("network errors exhaust the attempts and report", async () => {
   // Gateway closed: every attempt fails at the socket, none succeeds.
   const gw = await fakeGateway();
   const url = gw.url;
@@ -32,6 +34,57 @@ test("retries network errors", async () => {
   assert.equal(errs.length, 1);
   assert.match(errs[0].message, /request failed/);
   assert.equal(c.dropped, 1);
+});
+
+test("recovers after a network error", async () => {
+  let n = 0;
+  const server = http.createServer((req, res) => {
+    req.resume();
+    req.on("end", () => (++n === 1 ? req.socket.destroy() : res.writeHead(204).end()));
+  });
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+  const errs: CleqError[] = [];
+  const c = new CleqClient(opts(`http://127.0.0.1:${(server.address() as AddressInfo).port}`, { onError: (e: CleqError) => errs.push(e) }));
+  c.log({ level: "info", message: "x" });
+  await c.flush();
+  assert.equal(n, 2);
+  assert.equal(errs.length, 0);
+  assert.equal(c.dropped, 0);
+  server.closeAllConnections();
+  server.close();
+});
+
+test("a timed-out attempt is retried", async () => {
+  let n = 0;
+  const server = http.createServer((req, res) => {
+    req.resume();
+    req.on("end", () => {
+      if (++n > 1) res.writeHead(204).end(); // the first request is never answered
+    });
+  });
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+  const errs: CleqError[] = [];
+  const c = new CleqClient(opts(`http://127.0.0.1:${(server.address() as AddressInfo).port}`, { timeoutMs: 100, onError: (e: CleqError) => errs.push(e) }));
+  c.log({ level: "info", message: "x" });
+  await c.flush();
+  assert.equal(n, 2);
+  assert.equal(errs.length, 0);
+  server.closeAllConnections();
+  server.close();
+});
+
+test("an oversized gateway error text is truncated", async () => {
+  const server = http.createServer((req, res) => {
+    req.resume();
+    req.on("end", () => res.writeHead(400).end(JSON.stringify({ error: "e".repeat(1000) })));
+  });
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+  const errs: CleqError[] = [];
+  const c = new CleqClient(opts(`http://127.0.0.1:${(server.address() as AddressInfo).port}`, { onError: (e: CleqError) => errs.push(e) }));
+  c.log({ level: "info", message: "x" });
+  await c.flush();
+  assert.ok(errs[0].message.length < 260);
+  server.close();
 });
 
 test("gives up after maxAttempts and reports", async () => {
@@ -66,15 +119,13 @@ for (const status of [400, 401, 403, 413]) {
 
 test("honors Retry-After seconds as minimum wait", async () => {
   const gw = await fakeGateway({ statuses: [[429, { "Retry-After": "1" }], 204] });
-  const times: number[] = [];
-  const origNow = Date.now;
   const c = new CleqClient(opts(gw.url, { retryMaxMs: 5000 }));
   c.log({ level: "info", message: "x" });
-  const t0 = origNow();
+  const t0 = Date.now();
   await c.flush();
-  times.push(origNow() - t0);
+  const waited = Date.now() - t0;
   assert.equal(gw.requests.length, 2);
-  assert.ok(times[0] >= 900, `waited ${times[0]} ms`);
+  assert.ok(waited >= 900, `waited ${waited} ms`);
   await gw.close();
 });
 

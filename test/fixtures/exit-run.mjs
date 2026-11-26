@@ -9,11 +9,15 @@ if (mode === "nohandle") {
   process.exit(0);
 }
 for (const m of ["a", "b", "c"]) c.log({ level: "info", message: m });
+const keep = mode === "beforeexit" ? null : setInterval(() => {}, 1000); // keep alive until signalled
 if (mode === "handler") {
   process.on("SIGTERM", () => {
     console.log("app-handler");
     setTimeout(() => process.exit(0), 200);
   });
 }
-if (mode !== "beforeexit") setInterval(() => {}, 1000); // keep alive until signalled
+if (mode === "handler-idle") {
+  // App handler that only stops its own work; the process must end once the client gives up.
+  process.on("SIGTERM", () => clearInterval(keep));
+}
 console.log("ready");

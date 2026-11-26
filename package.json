@@ -47,6 +47,7 @@
     "LICENSE"
   ],
   "scripts": {
+    "prepare": "npm run build",
     "build": "rm -rf build && tsc -p tsconfig.json && tsc -p tsconfig.cjs.json && echo '{\"type\":\"module\"}' > build/esm/package.json && echo '{\"type\":\"commonjs\"}' > build/cjs/package.json",
     "test": "npm run build && tsc -p tsconfig.test.json && node --test --test-timeout=20000 build/test/test/*.test.js"
   },

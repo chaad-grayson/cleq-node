@@ -11,13 +11,20 @@ make sdk-pack                              # in the CLEQ repo: writes dist/cleq-
 npm install ./cleq-node-0.1.0.tgz          # in your app, with the tarball copied next to it
 ```
 
-pnpm and yarn can also install from a git subdirectory (plain npm cannot):
+pnpm can install from a git subdirectory (plain npm cannot). The package builds itself on install through its `prepare` script:
 
 ```sh
-pnpm add "github:<org>/<repo>#path:sdk/node"
+pnpm add "github:<org>/<repo>#<branch>&path:sdk/node"
 ```
 
-`build/` is not committed and the package has no `prepare` script, so a git install has nothing to load until it is built. Prefer the tarball.
+Recent pnpm refuses to run a git dependency's build script until you allow it. The error prints the exact key to add to `pnpm-workspace.yaml`:
+
+```yaml
+allowBuilds:
+  "@cleq/node@<the key from the error>": true
+```
+
+This was verified with pnpm 12 against a local `git+file://` repository. Yarn is not covered; use the tarball.
 
 pino and winston are optional peer dependencies. Install the one you use (winston also needs `winston-transport`).
 

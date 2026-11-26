@@ -1,3 +1,5 @@
+import { backoffMs } from "./backoff.js";
+
 /** One log record handed to {@link CleqClient.log}. `level` is passed to the gateway raw. */
 export interface LogEntry {
   time?: Date | string;
@@ -25,8 +27,14 @@ export interface CleqOptions {
   onError?: (err: CleqError) => void;
   /** Where CLEQ_* variables are read from. Default process.env. */
   env?: Record<string, string | undefined>;
-  // shortcut: single attempt per batch, no retry/backoff/exit handlers (maxAttempts,
-  // retryBaseMs, retryMaxMs, handleExit), added in task 2.
+  /** Attempts per batch before it is dropped. Default 5. */
+  maxAttempts?: number;
+  /** Backoff base; the wait before retry n is jittered up to base * 2^n. Default 500. */
+  retryBaseMs?: number;
+  /** Backoff cap, also the cap for Retry-After. Default 30000. */
+  retryMaxMs?: number;
+  /** Flush on beforeExit, SIGTERM and SIGINT. Default true. */
+  handleExit?: boolean;
 }
 
 /** Failure report passed to `onError`. Never contains the key. */
@@ -73,16 +81,29 @@ export class CleqClient {
   private timer: NodeJS.Timeout | null = null;
   private sending: Promise<void> | null = null;
   private droppedCount = 0;
+  private closed = false;
+  private exitListeners: Array<[string, (...a: any[]) => void]> = [];
 
   /** Reads options (winning over CLEQ_* env vars); a missing url, key or dataset reports once and disables the client. */
   constructor(opts: CleqOptions = {}) {
-    this.onError = opts.onError ?? ((e) => console.error(`cleq: ${e.message}`));
+    let lastStderr = 0;
+    this.onError =
+      opts.onError ??
+      ((e) => {
+        if (Date.now() - lastStderr < 10000) return;
+        lastStderr = Date.now();
+        console.error(`cleq: ${e.message}`);
+      });
     this.o = {
       flushIntervalMs: opts.flushIntervalMs ?? 1000,
       maxBatchEntries: opts.maxBatchEntries ?? 1000,
       maxBufferEntries: opts.maxBufferEntries ?? 10000,
       maxBatchBytes: opts.maxBatchBytes ?? 4 * 1024 * 1024,
       timeoutMs: opts.timeoutMs ?? 10000,
+      maxAttempts: opts.maxAttempts ?? 5,
+      retryBaseMs: opts.retryBaseMs ?? 500,
+      retryMaxMs: opts.retryMaxMs ?? 30000,
+      handleExit: opts.handleExit ?? true,
     };
     const env = opts.env ?? process.env;
     const url = opts.url ?? env.CLEQ_INGEST_URL;
@@ -98,6 +119,26 @@ export class CleqClient {
     this.endpoint = `${url!.replace(/\/+$/, "")}/v1/logs`;
     this.key = key!;
     this.head = `{${project ? `"project":${JSON.stringify(project)},` : ""}"dataset":${JSON.stringify(dataset)},"entries":[`;
+    if (this.o.handleExit) this.registerExit();
+  }
+
+  private registerExit(): void {
+    const add = (ev: string, fn: (...a: any[]) => void) => {
+      process.on(ev as any, fn);
+      this.exitListeners.push([ev, fn]);
+    };
+    add("beforeExit", () => {
+      if (this.buffer.length > 0) void this.flush();
+    });
+    for (const sig of ["SIGTERM", "SIGINT"] as const) {
+      const onSignal = async () => {
+        await Promise.race([this.flush(), new Promise((r) => setTimeout(r, 5000).unref())]);
+        process.removeListener(sig, onSignal);
+        // Re-raise only when the app has no handler of its own, so default exit behavior is kept.
+        if (process.listenerCount(sig) === 0) process.kill(process.pid, sig);
+      };
+      add(sig, onSignal);
+    }
   }
 
   /** Number of entries dropped so far (buffer overflow, oversized entry, failed batch). */
@@ -108,7 +149,7 @@ export class CleqClient {
   /** Queues one entry; flushes at maxBatchEntries or after flushIntervalMs. Never throws. */
   log(entry: LogEntry): void {
     try {
-      if (!this.enabled) return;
+      if (!this.enabled || this.closed) return;
       const json = this.serialize(entry);
       const bytes = Buffer.byteLength(json);
       if (bytes + ENVELOPE_SLACK > this.o.maxBatchBytes) {
@@ -124,16 +165,21 @@ export class CleqClient {
       }
       if (this.buffer.length >= this.o.maxBatchEntries) {
         void this.flush();
-      } else if (!this.timer) {
-        this.timer = setTimeout(() => {
-          this.timer = null;
-          void this.flush();
-        }, this.o.flushIntervalMs);
-        this.timer.unref(); // never keep the process alive
+      } else {
+        this.armTimer();
       }
     } catch (e) {
       this.report(new CleqError(`log failed: ${(e as Error).message}`));
     }
+  }
+
+  private armTimer(): void {
+    if (this.timer || this.closed) return;
+    this.timer = setTimeout(() => {
+      this.timer = null;
+      void this.flush();
+    }, this.o.flushIntervalMs);
+    this.timer.unref(); // never keep the process alive
   }
 
   /** Sends everything buffered, one batch at a time. Resolves when the buffer is empty; never rejects. */
@@ -145,12 +191,17 @@ export class CleqClient {
     if (!this.enabled) return Promise.resolve();
     this.sending ??= this.drain().finally(() => {
       this.sending = null;
+      if (this.buffer.length > 0) this.armTimer(); // entries that arrived as the send finished
     });
     return this.sending;
   }
 
-  /** Flushes and stops the timer. */
+  /** Stops the timer and exit listeners and flushes once. Afterwards log() is a no-op; a second close() does nothing. */
   async close(): Promise<void> {
+    if (this.closed) return;
+    this.closed = true;
+    for (const [ev, fn] of this.exitListeners) process.removeListener(ev, fn);
+    this.exitListeners = [];
     await this.flush();
   }
 
@@ -188,25 +239,39 @@ export class CleqClient {
 
   private async send(batch: Pending[]): Promise<void> {
     const body = `${this.head}${batch.map((p) => p.json).join(",")}]}`;
-    try {
-      const res = await fetch(this.endpoint, {
-        method: "POST",
-        headers: { Authorization: `Bearer ${this.key}`, "Content-Type": "application/json" },
-        body,
-        signal: AbortSignal.timeout(this.o.timeoutMs),
-      });
-      if (res.ok) {
-        await res.body?.cancel();
-        return;
-      }
-      let detail = "";
+    let last = { message: "", status: undefined as number | undefined };
+    for (let attempt = 0; attempt < this.o.maxAttempts; attempt++) {
+      let retryAfter: string | null = null;
       try {
-        detail = ((await res.json()) as { error?: string }).error ?? "";
-      } catch {}
-      this.fail(batch.length, `gateway answered ${res.status}${detail ? `: ${detail}` : ""}`, res.status);
-    } catch (e) {
-      this.fail(batch.length, `request failed: ${(e as Error).name === "TimeoutError" ? "timeout" : (e as Error).message}`);
+        const res = await fetch(this.endpoint, {
+          method: "POST",
+          headers: { Authorization: `Bearer ${this.key}`, "Content-Type": "application/json" },
+          body,
+          signal: AbortSignal.timeout(this.o.timeoutMs),
+        });
+        if (res.ok) {
+          // Draining the body must never turn a delivered batch into a failure.
+          try {
+            await res.body?.cancel();
+          } catch {}
+          return;
+        }
+        let detail = "";
+        try {
+          detail = ((await res.json()) as { error?: string }).error ?? "";
+        } catch {}
+        last = { message: `gateway answered ${res.status}${detail ? `: ${detail}` : ""}`, status: res.status };
+        if (res.status !== 429 && res.status < 500) break; // 400, 401, 403, 413 and other 4xx are final
+        retryAfter = res.headers.get("retry-after");
+      } catch (e) {
+        last = { message: `request failed: ${(e as Error).name === "TimeoutError" ? "timeout" : (e as Error).message}`, status: undefined };
+      }
+      if (attempt + 1 < this.o.maxAttempts) {
+        const wait = backoffMs(attempt, this.o.retryBaseMs, this.o.retryMaxMs, retryAfter, new Date(), Math.random);
+        await new Promise((r) => setTimeout(r, wait));
+      }
     }
+    this.fail(batch.length, last.message, last.status);
   }
 
   private fail(n: number, message: string, status?: number): void {

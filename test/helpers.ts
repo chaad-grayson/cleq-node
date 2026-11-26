@@ -10,7 +10,7 @@ export interface Recorded {
 }
 
 /** Fake gateway: records requests, answers statuses from `statuses` (default 204), optionally after `delayMs`. */
-export async function fakeGateway(opts: { statuses?: number[]; delayMs?: number } = {}) {
+export async function fakeGateway(opts: { statuses?: Array<number | [number, Record<string, string>]>; delayMs?: number } = {}) {
   const requests: Recorded[] = [];
   const statuses = [...(opts.statuses ?? [])];
   const server = http.createServer((req, res) => {
@@ -19,8 +19,11 @@ export async function fakeGateway(opts: { statuses?: number[]; delayMs?: number 
     req.on("end", () => {
       requests.push({ method: req.method, path: req.url, headers: req.headers, raw, body: JSON.parse(raw) });
       setTimeout(() => {
-        res.statusCode = statuses.shift() ?? 204;
-        res.end();
+        const next = statuses.shift() ?? 204;
+        const [status, headers] = Array.isArray(next) ? next : [next, {}];
+        res.statusCode = status;
+        for (const [k, v] of Object.entries(headers)) res.setHeader(k, v);
+        res.end(status >= 400 ? JSON.stringify({ error: "gateway says no" }) : undefined);
       }, opts.delayMs ?? 0);
     });
   });

@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { CleqClient, CleqError } from "../src/index";
 import { fakeGateway, waitFor } from "./helpers";
 
-const opts = (url: string, extra = {}) => ({ url, key: "cleq_ingest_TEST", dataset: "api", env: {}, ...extra });
+const opts = (url: string, extra = {}) => ({ url, key: "cleq_ingest_TEST", dataset: "api", env: {}, handleExit: false, ...extra });
 const RFC3339 = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?Z$/;
 
 test("sends one batch with project, dataset, bearer key and JSON content type", async () => {
@@ -114,14 +114,18 @@ test("drops a single entry larger than maxBatchBytes and counts it", async () =>
   await gw.close();
 });
 
-test("buffer cap drops the oldest entries and counts them", async () => {
-  const gw = await fakeGateway({ delayMs: 50 });
+test("buffer cap drops the oldest entries while a send is in flight", async () => {
+  const gw = await fakeGateway({ delayMs: 100 });
   const c = new CleqClient(opts(gw.url, { maxBufferEntries: 10 }));
+  c.log({ level: "info", message: "first" });
+  const sending = c.flush();
+  await waitFor(() => gw.requests.length === 1); // first batch is now in flight, gateway slow
   for (let i = 0; i < 15; i++) c.log({ level: "info", message: `m${i}` });
   assert.equal(c.dropped, 5);
+  await sending;
   await c.flush();
   const msgs = gw.requests.flatMap((r) => r.body.entries.map((e: any) => e.message));
-  assert.deepEqual(msgs, Array.from({ length: 10 }, (_, i) => `m${i + 5}`));
+  assert.deepEqual(msgs, ["first", ...Array.from({ length: 10 }, (_, i) => `m${i + 5}`)]);
   await gw.close();
 });
 

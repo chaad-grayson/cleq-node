@@ -15,7 +15,7 @@
   "files": ["build/esm", "build/cjs", "README.md", "LICENSE"],
   "scripts": {
     "build": "rm -rf build && tsc -p tsconfig.json && tsc -p tsconfig.cjs.json && echo '{\"type\":\"module\"}' > build/esm/package.json && echo '{\"type\":\"commonjs\"}' > build/cjs/package.json",
-    "test": "npm run build && tsc -p tsconfig.test.json && node --test build/test/test/client.test.js"
+    "test": "npm run build && tsc -p tsconfig.test.json && node --test build/test/test/*.test.js"
   },
   "devDependencies": {
     "@types/node": "^20.14.0",

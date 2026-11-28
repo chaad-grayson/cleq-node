@@ -74,7 +74,7 @@ export class CleqClient {
   private readonly o: Required<Omit<CleqOptions, "url" | "key" | "dataset" | "project" | "onError" | "env">>;
   private readonly onError: (err: CleqError) => void;
   private endpoint: string = "";
-  private key: string = "";
+  #key = "";
   private head: string = "";
   private readonly enabled: boolean;
   private buffer: Pending[] = [];
@@ -124,7 +124,7 @@ export class CleqClient {
       return;
     }
     this.endpoint = `${url!.replace(/\/+$/, "")}/v1/logs`;
-    this.key = key!;
+    this.#key = key!;
     this.head = `{${project ? `"project":${JSON.stringify(project)},` : ""}"dataset":${JSON.stringify(dataset)},"entries":[`;
     if (this.o.handleExit) this.registerExit();
   }
@@ -178,10 +178,18 @@ export class CleqClient {
     return this.droppedCount;
   }
 
-  /** Queues one entry; flushes at maxBatchEntries or after flushIntervalMs. Never throws. */
+  /** Counts and reports an entry a transport skipped (no usable message). The content is never reported. */
+  countDropped(): void {
+    if (!this.enabled || this.closed) return;
+    this.droppedCount++;
+    this.report(new CleqError("entry without a message dropped", undefined, 1));
+  }
+
+  /** Queues one entry; flushes at maxBatchEntries or after flushIntervalMs. An empty message is dropped (the gateway would reject the whole batch). Never throws. */
   log(entry: LogEntry): void {
     try {
       if (!this.enabled || this.closed) return;
+      if (entry.message == null || String(entry.message) === "") return this.countDropped();
       const json = this.serialize(entry);
       const bytes = Buffer.byteLength(json);
       if (bytes + ENVELOPE_SLACK > this.o.maxBatchBytes) {
@@ -280,7 +288,7 @@ export class CleqClient {
       try {
         const res = await fetch(this.endpoint, {
           method: "POST",
-          headers: { Authorization: `Bearer ${this.key}`, "Content-Type": "application/json" },
+          headers: { Authorization: `Bearer ${this.#key}`, "Content-Type": "application/json" },
           body,
           signal: AbortSignal.any([AbortSignal.timeout(this.o.timeoutMs), abort]),
         });

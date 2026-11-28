@@ -50,3 +50,22 @@ test("close() flushes buffered entries", async () => {
   assert.equal(gw.requests[0].body.entries[0].message, "m");
   await gw.close();
 });
+
+test("an empty winston message is counted, not sent", async () => {
+  const gw = await fakeGateway();
+  const t = new CleqTransport({ url: gw.url, key: "k", dataset: "node", handleExit: false, flushIntervalMs: 60000 });
+  const logger = winston.createLogger({ transports: [t] });
+  logger.info("");
+  logger.info("ok");
+  const client = (t as any).client;
+  assert.equal(client.dropped, 1);
+  await client.flush();
+  assert.deepEqual(gw.requests[0].body.entries.map((e: any) => e.message), ["ok"]);
+  await gw.close();
+});
+
+test("colorize does not leak ANSI codes into the level", () => {
+  // What format.colorize() produces: a colored level, the plain one under Symbol.for("level").
+  const info = { level: "\u001b[32minfo\u001b[39m", message: "m", [Symbol.for("level")]: "info" };
+  assert.equal(fromWinston(info)!.level, "info");
+});

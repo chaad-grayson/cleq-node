@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { CleqClient, CleqError } from "../src/index";
+import { inspect } from "node:util";
 import { fakeGateway, waitFor } from "./helpers";
 
 const opts = (url: string, extra = {}) => ({ url, key: "cleq_ingest_TEST", dataset: "api", env: {}, handleExit: false, ...extra });
@@ -208,4 +209,25 @@ test("invalid time string falls back to now and does not poison the batch", asyn
   assert.equal(nanos.time, "2026-01-02T03:04:05.123456789+02:00");
   assert.equal(digits.time, "1767323045123456789");
   await gw.close();
+});
+
+test("an empty or missing message is skipped and counted, neighbours go out in one request", async () => {
+  const gw = await fakeGateway();
+  const errors: CleqError[] = [];
+  const c = new CleqClient(opts(gw.url, { onError: (e: CleqError) => errors.push(e) }));
+  c.log({ level: "info", message: "a" });
+  c.log({ level: "info", message: "" });
+  c.log({ level: "info", message: undefined as unknown as string });
+  c.log({ level: "info", message: "b" });
+  await c.flush();
+  assert.equal(gw.requests.length, 1);
+  assert.deepEqual(gw.requests[0].body.entries.map((e: any) => e.message), ["a", "b"]);
+  assert.equal(c.dropped, 2);
+  assert.equal(errors.length, 2);
+  await gw.close();
+});
+
+test("util.inspect(client) does not show the key", () => {
+  const c = new CleqClient(opts("http://127.0.0.1:1"));
+  assert.ok(!inspect(c, { depth: 5, showHidden: true }).includes("cleq_ingest_TEST"));
 });

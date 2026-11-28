@@ -29,6 +29,7 @@ export default function cleqTransport(opts: CleqOptions = {}): Writable {
     try {
       const e = fromPino(JSON.parse(line));
       if (e) client.log(e);
+      else client.countDropped();
     } catch {} // not JSON: skip the line
   };
   return new Writable({

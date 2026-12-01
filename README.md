@@ -4,7 +4,14 @@ Node client for the CLEQ ingest gateway (`cleq-ingest`). It buffers log entries,
 
 ## Install
 
-Internal today:
+```sh
+npm install @cleq/node
+npm install pino                           # or: npm install winston winston-transport
+```
+
+### Unreleased builds
+
+From a CLEQ checkout, for changes not yet on npm:
 
 ```sh
 make sdk-pack                              # in the CLEQ repo: writes dist/cleq-node-0.1.0.tgz
@@ -26,8 +33,6 @@ allowBuilds:
 
 This was verified with pnpm 12 against a local `git+file://` repository. Yarn is not covered; use the tarball.
 
-pino and winston are optional peer dependencies. Install the one you use (winston also needs `winston-transport`).
-
 ### Publishing
 
 Maintainers only. Development stays in the CLEQ monorepo; `cleq-node` is a read-only mirror.
@@ -38,8 +43,6 @@ git push git@github.com:chaad-grayson/cleq-node.git split/node:main split/node:r
 # in a clone of cleq-node at that tag:
 npm ci && npm test && npm publish --access public
 ```
-
-Then: `npm install @cleq/node`.
 
 ## Configuration
 

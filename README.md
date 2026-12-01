@@ -28,9 +28,18 @@ This was verified with pnpm 12 against a local `git+file://` repository. Yarn is
 
 pino and winston are optional peer dependencies. Install the one you use (winston also needs `winston-transport`).
 
-### Public release (later)
+### Publishing
 
-`git subtree split --prefix=sdk/node` into a read-only `cleq-node` repository and publish from there. The subtree split gives the package a repository root of its own.
+Maintainers only. Development stays in the CLEQ monorepo; `cleq-node` is a read-only mirror.
+
+```sh
+make sdk-split   # split/node = sdk/node as a repository root
+git push git@github.com:chaad-grayson/cleq-node.git split/node:main split/node:refs/tags/v0.1.0
+# in a clone of cleq-node at that tag:
+npm ci && npm test && npm publish --access public
+```
+
+Then: `npm install @cleq/node`.
 
 ## Configuration
 
